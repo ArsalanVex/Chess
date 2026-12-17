@@ -1,0 +1,844 @@
+<!DOCTYPE html>
+<html lang="fa" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#0b1118" />
+  <title>CHESS ARENA</title>
+  <script>
+(function (g) {
+  var F = "abcdefgh", START = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
+  var KN = [[-2,-1],[-2,1],[-1,-2],[-1,2],[1,-2],[1,2],[2,-1],[2,1]];
+  var KG = [[-1,-1],[-1,0],[-1,1],[0,-1],[0,1],[1,-1],[1,0],[1,1]];
+  var DG = [[-1,-1],[-1,1],[1,-1],[1,1]], ST = [[-1,0],[1,0],[0,-1],[0,1]];
+  function name(i) { return F[i & 7] + (8 - (i >> 3)); }
+  function idx(s) { return (8 - parseInt(s[1], 10)) * 8 + F.indexOf(s[0]); }
+  function ok(r, f) { return r >= 0 && r < 8 && f >= 0 && f < 8; }
+
+  function Chess(fen) { this.reset(); if (fen) this.load(fen); }
+  var P = Chess.prototype;
+
+  P.reset = function () { this.load(START); };
+
+  P.load = function (fen) {
+    var p = String(fen).trim().split(/\s+/);
+    if (p.length < 2) return false;
+    var rows = p[0].split("/");
+    if (rows.length !== 8) return false;
+    var b = new Array(64).fill(null), kings = 0;
+    for (var r = 0; r < 8; r++) {
+      var f = 0;
+      for (var k = 0; k < rows[r].length; k++) {
+        var ch = rows[r][k];
+        if (/[1-8]/.test(ch)) f += +ch;
+        else if (/[pnbrqkPNBRQK]/.test(ch)) {
+          if (f > 7) return false;
+          b[r * 8 + f] = { t: ch.toLowerCase(), c: ch === ch.toLowerCase() ? "b" : "w" };
+          if (ch.toLowerCase() === "k") kings++;
+          f++;
+        } else return false;
+      }
+      if (f !== 8) return false;
+    }
+    if (kings !== 2) return false;
+    this.b = b;
+    this.t = p[1] === "b" ? "b" : "w";
+    var c = p[2] || "-";
+    this.cas = { K: c.indexOf("K") >= 0, Q: c.indexOf("Q") >= 0, k: c.indexOf("k") >= 0, q: c.indexOf("q") >= 0 };
+    this.ep = p[3] && p[3] !== "-" ? idx(p[3]) : -1;
+    this.hm = parseInt(p[4], 10) || 0;
+    this.fm = parseInt(p[5], 10) || 1;
+    this.h = [];
+    return true;
+  };
+
+  P._snap = function () {
+    return { b: this.b.slice(), t: this.t, cas: { K: this.cas.K, Q: this.cas.Q, k: this.cas.k, q: this.cas.q }, ep: this.ep, hm: this.hm, fm: this.fm };
+  };
+  P._restore = function (s) {
+    this.b = s.b.slice(); this.t = s.t;
+    this.cas = { K: s.cas.K, Q: s.cas.Q, k: s.cas.k, q: s.cas.q };
+    this.ep = s.ep; this.hm = s.hm; this.fm = s.fm;
+  };
+
+  P._attacked = function (i, by) {
+    var b = this.b, r = i >> 3, f = i & 7, d, j, q, rr, ff;
+    var pr = by === "w" ? r + 1 : r - 1;
+    for (d = -1; d <= 1; d += 2) {
+      if (ok(pr, f + d)) { q = b[pr * 8 + f + d]; if (q && q.c === by && q.t === "p") return true; }
+    }
+    for (j = 0; j < 8; j++) {
+      rr = r + KN[j][0]; ff = f + KN[j][1];
+      if (ok(rr, ff)) { q = b[rr * 8 + ff]; if (q && q.c === by && q.t === "n") return true; }
+      rr = r + KG[j][0]; ff = f + KG[j][1];
+      if (ok(rr, ff)) { q = b[rr * 8 + ff]; if (q && q.c === by && q.t === "k") return true; }
+    }
+    for (j = 0; j < 8; j++) {
+      var dir = j < 4 ? DG[j] : ST[j - 4], diag = j < 4;
+      rr = r + dir[0]; ff = f + dir[1];
+      while (ok(rr, ff)) {
+        q = b[rr * 8 + ff];
+        if (q) {
+          if (q.c === by && (q.t === "q" || (diag ? q.t === "b" : q.t === "r"))) return true;
+          break;
+        }
+        rr += dir[0]; ff += dir[1];
+      }
+    }
+    return false;
+  };
+
+  P._king = function (c) {
+    for (var i = 0; i < 64; i++) if (this.b[i] && this.b[i].t === "k" && this.b[i].c === c) return i;
+    return -1;
+  };
+
+  P._pseudo = function () {
+    var b = this.b, c = this.t, e = c === "w" ? "b" : "w", out = [], i, j;
+    function add(from, to, flags, promo, cap) {
+      out.push({ from: from, to: to, flags: flags, promotion: promo || null, piece: b[from].t, captured: cap || null, color: c });
+    }
+    function addPawn(from, to, flags, cap) {
+      var last = c === "w" ? (to >> 3) === 0 : (to >> 3) === 7;
+      if (last) { var pr = ["q", "r", "b", "n"]; for (var x = 0; x < 4; x++) add(from, to, flags + "p", pr[x], cap); }
+      else add(from, to, flags, null, cap);
+    }
+    for (i = 0; i < 64; i++) {
+      var p = b[i];
+      if (!p || p.c !== c) continue;
+      var r = i >> 3, f = i & 7, rr, ff, q;
+      if (p.t === "p") {
+        var dr = c === "w" ? -1 : 1, start = c === "w" ? 6 : 1;
+        if (ok(r + dr, f) && !b[(r + dr) * 8 + f]) {
+          addPawn(i, (r + dr) * 8 + f, "n");
+          if (r === start && !b[(r + 2 * dr) * 8 + f]) add(i, (r + 2 * dr) * 8 + f, "b");
+        }
+        for (var s = -1; s <= 1; s += 2) {
+          if (!ok(r + dr, f + s)) continue;
+          var to = (r + dr) * 8 + f + s; q = b[to];
+          if (q && q.c === e) addPawn(i, to, "c", q.t);
+          else if (!q && to === this.ep) add(i, to, "e", null, "p");
+        }
+      } else if (p.t === "n" || p.t === "k") {
+        var arr = p.t === "n" ? KN : KG;
+        for (j = 0; j < 8; j++) {
+          rr = r + arr[j][0]; ff = f + arr[j][1];
+          if (!ok(rr, ff)) continue;
+          q = b[rr * 8 + ff];
+          if (!q) add(i, rr * 8 + ff, "n");
+          else if (q.c === e) add(i, rr * 8 + ff, "c", null, q.t);
+        }
+        if (p.t === "k") {
+          var home = c === "w" ? 60 : 4;
+          if (i === home && !this._attacked(i, e)) {
+            var ks = c === "w" ? this.cas.K : this.cas.k, qs = c === "w" ? this.cas.Q : this.cas.q;
+            if (ks && !b[home + 1] && !b[home + 2] && b[home + 3] && b[home + 3].t === "r" && b[home + 3].c === c &&
+                !this._attacked(home + 1, e) && !this._attacked(home + 2, e)) add(i, home + 2, "k");
+            if (qs && !b[home - 1] && !b[home - 2] && !b[home - 3] && b[home - 4] && b[home - 4].t === "r" && b[home - 4].c === c &&
+                !this._attacked(home - 1, e) && !this._attacked(home - 2, e)) add(i, home - 2, "q");
+          }
+        }
+      } else {
+        for (j = 0; j < 8; j++) {
+          var diag = j < 4;
+          if (p.t === "b" && !diag) continue;
+          if (p.t === "r" && diag) continue;
+          var dir = diag ? DG[j] : ST[j - 4];
+          rr = r + dir[0]; ff = f + dir[1];
+          while (ok(rr, ff)) {
+            q = b[rr * 8 + ff];
+            if (!q) add(i, rr * 8 + ff, "n");
+            else { if (q.c === e) add(i, rr * 8 + ff, "c", null, q.t); break; }
+            rr += dir[0]; ff += dir[1];
+          }
+        }
+      }
+    }
+    return out;
+  };
+
+  P._apply = function (m) {
+    var b = this.b, p = b[m.from], c = p.c;
+    b[m.to] = m.promotion ? { t: m.promotion, c: c } : p;
+    b[m.from] = null;
+    if (m.flags.indexOf("e") >= 0) b[m.to + (c === "w" ? 8 : -8)] = null;
+    if (m.flags.indexOf("k") >= 0) { b[m.to - 1] = b[m.to + 1]; b[m.to + 1] = null; }
+    if (m.flags.indexOf("q") >= 0) { b[m.to + 1] = b[m.to - 2]; b[m.to - 2] = null; }
+    if (p.t === "k") { if (c === "w") { this.cas.K = false; this.cas.Q = false; } else { this.cas.k = false; this.cas.q = false; } }
+    if (m.from === 56 || m.to === 56) this.cas.Q = false;
+    if (m.from === 63 || m.to === 63) this.cas.K = false;
+    if (m.from === 0 || m.to === 0) this.cas.q = false;
+    if (m.from === 7 || m.to === 7) this.cas.k = false;
+    this.ep = m.flags.indexOf("b") >= 0 ? (m.from + m.to) / 2 : -1;
+    this.hm = (p.t === "p" || m.captured) ? 0 : this.hm + 1;
+    if (c === "b") this.fm++;
+    this.t = c === "w" ? "b" : "w";
+  };
+
+  P._legal = function () {
+    var ps = this._pseudo(), out = [], c = this.t, snap = this._snap();
+    for (var i = 0; i < ps.length; i++) {
+      this._apply(ps[i]);
+      if (!this._attacked(this._king(c), c === "w" ? "b" : "w")) out.push(ps[i]);
+      this._restore(snap);
+    }
+    return out;
+  };
+
+  P._san = function (m, legal) {
+    var s;
+    if (m.flags.indexOf("k") >= 0) s = "O-O";
+    else if (m.flags.indexOf("q") >= 0) s = "O-O-O";
+    else {
+      var cap = m.captured ? "x" : "";
+      if (m.piece === "p") s = (cap ? F[m.from & 7] + "x" : "") + name(m.to) + (m.promotion ? "=" + m.promotion.toUpperCase() : "");
+      else {
+        var dis = "", same = legal.filter(function (o) { return o !== m && o.piece === m.piece && o.to === m.to; });
+        if (same.length) {
+          var sf = same.some(function (o) { return (o.from & 7) === (m.from & 7); });
+          var sr = same.some(function (o) { return (o.from >> 3) === (m.from >> 3); });
+          if (!sf) dis = F[m.from & 7]; else if (!sr) dis = String(8 - (m.from >> 3)); else dis = name(m.from);
+        }
+        s = m.piece.toUpperCase() + dis + cap + name(m.to);
+      }
+    }
+    var snap = this._snap();
+    this._apply(m);
+    if (this._attacked(this._king(this.t), this.t === "w" ? "b" : "w")) s += this._legal().length ? "+" : "#";
+    this._restore(snap);
+    return s;
+  };
+
+  function verbose(self, m, legal) {
+    return { color: m.color, from: name(m.from), to: name(m.to), flags: m.flags, piece: m.piece,
+             captured: m.captured || undefined, promotion: m.promotion || undefined, san: self._san(m, legal) };
+  }
+
+  P.turn = function () { return this.t; };
+  P.get = function (sq) { var p = this.b[idx(sq)]; return p ? { type: p.t, color: p.c } : null; };
+
+  P.moves = function (o) {
+    o = o || {};
+    var legal = this._legal(), self = this;
+    if (o.square) { var s = idx(o.square); legal = legal.filter(function (m) { return m.from === s; }); }
+    var all = this._legal();
+    return legal.map(function (m) {
+      var mm = all.filter(function (x) { return x.from === m.from && x.to === m.to && x.promotion === m.promotion; })[0] || m;
+      return o.verbose ? verbose(self, mm, all) : self._san(mm, all);
+    });
+  };
+
+  P._key = function () {
+    return this.fen().split(" ").slice(0, 4).join(" ");
+  };
+
+  P.move = function (o) {
+    if (!o || !o.from || !o.to) return null;
+    var from = idx(o.from), to = idx(o.to), legal = this._legal(), pick = null;
+    for (var i = 0; i < legal.length; i++) {
+      var m = legal[i];
+      if (m.from !== from || m.to !== to) continue;
+      if (m.promotion) { if (m.promotion === (o.promotion || "q")) { pick = m; break; } }
+      else { pick = m; break; }
+    }
+    if (!pick) return null;
+    var res = verbose(this, pick, legal), snap = this._snap();
+    this._apply(pick);
+    this.h.push({ san: res.san, snap: snap, key: this._key() });
+    return res;
+  };
+
+  P.undo = function () {
+    var e = this.h.pop();
+    if (!e) return null;
+    this._restore(e.snap);
+    return { san: e.san };
+  };
+
+  P.history = function () { return this.h.map(function (e) { return e.san; }); };
+
+  P.fen = function () {
+    var rows = [];
+    for (var r = 0; r < 8; r++) {
+      var s = "", e = 0;
+      for (var f = 0; f < 8; f++) {
+        var p = this.b[r * 8 + f];
+        if (!p) e++;
+        else { if (e) { s += e; e = 0; } s += p.c === "w" ? p.t.toUpperCase() : p.t; }
+      }
+      if (e) s += e;
+      rows.push(s);
+    }
+    var c = (this.cas.K ? "K" : "") + (this.cas.Q ? "Q" : "") + (this.cas.k ? "k" : "") + (this.cas.q ? "q" : "") || "-";
+    return rows.join("/") + " " + this.t + " " + c + " " + (this.ep >= 0 ? name(this.ep) : "-") + " " + this.hm + " " + this.fm;
+  };
+
+  P.in_check = function () { return this._attacked(this._king(this.t), this.t === "w" ? "b" : "w"); };
+  P.in_checkmate = function () { return this.in_check() && this._legal().length === 0; };
+  P.in_stalemate = function () { return !this.in_check() && this._legal().length === 0; };
+  P.insufficient_material = function () {
+    var minors = [], i, p;
+    for (i = 0; i < 64; i++) {
+      p = this.b[i];
+      if (!p || p.t === "k") continue;
+      if (p.t === "p" || p.t === "r" || p.t === "q") return false;
+      minors.push(p);
+    }
+    return minors.length <= 1;
+  };
+  P.in_threefold_repetition = function () {
+    var k = this._key(), n = 0, i;
+    for (i = 0; i < this.h.length; i++) if (this.h[i].key === k) n++;
+    return n >= 3;
+  };
+  P.in_draw = function () {
+    return this.hm >= 100 || this.in_stalemate() || this.insufficient_material() || this.in_threefold_repetition();
+  };
+  P.game_over = function () { return this.in_draw() || this._legal().length === 0; };
+  P.board = function () {
+    var out = [];
+    for (var r = 0; r < 8; r++) {
+      var row = [];
+      for (var f = 0; f < 8; f++) { var p = this.b[r * 8 + f]; row.push(p ? { type: p.t, color: p.c, square: name(r * 8 + f) } : null); }
+      out.push(row);
+    }
+    return out;
+  };
+
+  g.Chess = Chess;
+})(typeof window !== "undefined" ? window : globalThis);
+
+  </script>
+  <style>
+    :root{--bg:#090e14;--panel:#111a24;--panel2:#172331;--line:rgba(255,255,255,.075);--muted:#8493a4;--text:#f2f6fa;--gold:#d8ad65;--gold2:#f0d49b;--green:#6ed6a0;--red:#ef7777;--sq1:#e5e1d7;--sq2:#718c83}
+    *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+    body{margin:0;background:radial-gradient(ellipse at 50% -15%,#203344 0%,#101923 38%,var(--bg) 75%);color:var(--text);font-family:Vazirmatn,system-ui,sans-serif;min-height:100vh;padding:env(safe-area-inset-top) 14px env(safe-area-inset-bottom);overflow-x:hidden}
+    button{font:inherit;color:inherit;border:0;cursor:pointer}
+    .app{max-width:560px;margin:0 auto;padding:14px 0 28px}
+    .topbar{display:flex;align-items:center;justify-content:space-between;margin-bottom:19px}
+    .brand{display:flex;align-items:center;gap:11px}
+    .brand-mark{width:43px;height:43px;border-radius:14px;background:linear-gradient(145deg,#f0d49b,#a97837);display:grid;place-items:center;color:#18202a;font-size:25px;box-shadow:0 7px 25px #d8ad6530}
+    .brand-name{font-weight:900;letter-spacing:2px;font-size:17px;line-height:1.1}
+    .brand-sub{font-size:10px;color:var(--muted);letter-spacing:2px;margin-top:5px}
+    .top-actions{display:flex;gap:8px}
+    .icon-btn{width:39px;height:39px;border-radius:13px;background:#ffffff0b;border:1px solid var(--line);display:grid;place-items:center;font-size:17px}
+    .eyebrow{color:var(--gold);font-size:10px;font-weight:800;letter-spacing:2px;text-align:center;margin:5px 0 4px}
+    h1{font-size:24px;text-align:center;margin:0 0 5px;font-weight:900}
+    .subtitle{text-align:center;color:var(--muted);font-size:11px;margin-bottom:19px}
+    .match-card{background:linear-gradient(120deg,#172432,#111a24);border:1px solid var(--line);border-radius:20px;padding:13px 14px;display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:13px;box-shadow:0 12px 35px #0003}
+    .player{display:flex;align-items:center;gap:9px;min-width:0}
+    .avatar{width:39px;height:39px;border-radius:13px;display:grid;place-items:center;font-size:21px;background:linear-gradient(145deg,#34485a,#1a2835);border:1px solid #ffffff12}
+    .player-name{font-size:12px;font-weight:800;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:110px}
+    .player-rank{font-size:10px;color:var(--muted);margin-top:2px}
+    .turn-pill{background:#d8ad6517;border:1px solid #d8ad6540;color:var(--gold2);font-size:10px;border-radius:20px;padding:7px 10px;white-space:nowrap}
+    .clock{font-size:17px;font-weight:900;direction:ltr;font-variant-numeric:tabular-nums}
+    .clock.active{color:var(--gold2)}
+    .board-shell{padding:10px;border-radius:13px;background:linear-gradient(145deg,#68442c,#24160f 58%,#100b08);border:1px solid #9a7653;box-shadow:0 20px 50px #0008, inset 0 1px 5px #e8c59a55;position:relative}
+    .board{display:grid;grid-template-columns:repeat(8,minmax(0,1fr));grid-template-rows:repeat(8,minmax(0,1fr));aspect-ratio:1/1;width:100%;overflow:hidden;border-radius:5px;direction:ltr;touch-action:manipulation;background:#352116;box-shadow:inset 0 0 0 2px #2b1a10}
+    .square{position:relative;display:grid;place-items:center;width:100%;height:100%;min-width:0;min-height:0;padding:0;margin:0;border:0;border-radius:0;line-height:1;overflow:hidden;box-sizing:border-box}
+    .light{background:linear-gradient(145deg,#f1e3ca,#d2b995 55%,#c5a982);box-shadow:inset 0 1px 2px #fff9,inset 0 -2px 3px #795b3c35}.dark{background:repeating-linear-gradient(92deg,#69432d 0px,#795038 9px,#65402a 18px,#795038 29px);box-shadow:inset 0 1px 2px #d5a77b22,inset 0 -2px 3px #160d08aa}
+    .piece{display:grid;place-items:center;width:88%;height:88%;z-index:2;pointer-events:none;user-select:none;min-width:0;min-height:0}
+    .chess-piece-svg{display:block;width:100%;height:100%;object-fit:contain;overflow:visible;filter:drop-shadow(0 2px 1px #0006)}
+    .white-piece{color:#fff;text-shadow:0 1px 2px #27313b,1px 0 #27313b,-1px 0 #27313b,0 -1px #27313b}
+    .black-piece{color:#202b31;text-shadow:0 1px 1px #ffffff70}
+    .square.selected{box-shadow:inset 0 0 0 3px #d9b45f, inset 0 0 0 6px #d9b45f38;z-index:1}
+    .square.last:before{content:"";position:absolute;inset:0;background:#f3d17a55}
+    .square.hint:after{content:"";display:block;position:absolute;width:23%;height:23%;border-radius:50%;background:#287c45d9;box-shadow:0 1px 3px #0006;z-index:3;pointer-events:none}.square.capture:after{content:"";display:block;position:absolute;inset:5%;border:4px solid #287c45d9;border-radius:50%;z-index:3;pointer-events:none}
+    .coord{position:absolute;font:700 9px Vazirmatn,sans-serif;opacity:.72;z-index:3}
+    .coord.file{bottom:2px;right:4px}.coord.rank{top:2px;left:4px}
+    .light .coord{color:#64766f}.dark .coord{color:#f0eee6}
+    .board-footer{display:flex;justify-content:space-between;color:#8796a5;font-size:9px;padding:8px 3px 0}
+    .status{margin:13px 0;background:#17232e;border:1px solid var(--line);border-radius:13px;padding:11px 13px;display:flex;align-items:center;gap:9px;font-size:11px}
+    .status-dot{width:8px;height:8px;border-radius:50%;background:var(--green);box-shadow:0 0 12px #6ed6a080;flex:none}
+    .status strong{color:var(--gold2)}
+    .section-head{display:flex;justify-content:space-between;align-items:center;margin:17px 2px 9px}
+    .section-head b{font-size:12px}.section-head span{font-size:10px;color:var(--muted)}
+    .control-row{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
+    .control{background:#17232e;border:1px solid var(--line);border-radius:13px;padding:11px 5px;font-size:10px;color:#cbd5df;display:flex;flex-direction:column;align-items:center;gap:5px;transition:.15s}
+    .control:active{transform:scale(.97);background:#223241}
+    .control .ic{font-size:17px}
+    .lower-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:13px}
+    .mini-panel{background:#111a24;border:1px solid var(--line);border-radius:16px;padding:12px;min-height:91px}
+    .mini-title{font-size:10px;color:var(--muted);margin-bottom:9px}
+    .moves{direction:ltr;display:flex;flex-wrap:wrap;gap:5px;max-height:47px;overflow:auto}
+    .move{font-size:10px;color:#d9e1e9;background:#ffffff0b;padding:4px 7px;border-radius:6px}
+    .mode-select{display:flex;gap:5px}
+    .mode{flex:1;border-radius:8px;background:#ffffff0a;color:#aab7c4;padding:7px 3px;font-size:9px}
+    .mode.active{background:#d8ad6520;color:var(--gold2);border:1px solid #d8ad6540}
+    .bottom-note{text-align:center;color:#617181;font-size:9px;margin-top:17px}
+    .modal-backdrop{position:fixed;inset:0;background:#0009;display:none;align-items:center;justify-content:center;padding:20px;z-index:10}
+    .modal-backdrop.show{display:flex}
+    .modal{width:100%;max-width:360px;background:#14202b;border:1px solid #ffffff20;border-radius:20px;padding:20px;text-align:center;box-shadow:0 20px 70px #0009}
+    .modal h2{font-size:18px;margin:0 0 7px}.modal p{font-size:11px;color:var(--muted);line-height:1.9}
+    .modal-actions{display:flex;gap:8px;margin-top:15px}
+    .promotion-choices{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-top:16px}
+    .promotion-choice{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:7px;min-width:0;padding:12px 4px;border-radius:13px;background:#ffffff0b;border:1px solid #ffffff16;color:#e9edf2;font-size:10px}
+    .promotion-choice:active{background:#d8ad6530;transform:scale(.97)}
+    .promotion-piece{font-family:"DejaVu Sans","Segoe UI Symbol",serif;font-size:36px;line-height:1;color:#fff5df;text-shadow:0 2px 4px #0008}
+    .promotion-modal{max-width:340px}
+
+    .primary,.secondary{flex:1;padding:11px;border-radius:11px;font-size:11px;font-weight:800}
+    .primary{background:linear-gradient(120deg,#f0d49b,#c3914b);color:#17202a}
+    .secondary{background:#ffffff12;color:#dbe4ec}
+    .fly{position:absolute;display:grid;place-items:center;padding:0;z-index:20;pointer-events:none;will-change:transform}
+    .fly>.glyph{width:88%;height:88%}
+    .glyph{position:relative;display:grid;place-items:center;width:100%;height:100%;line-height:1;font-family:"Noto Sans Symbols 2","Noto Sans Symbols","Segoe UI Symbol","DejaVu Sans","Apple Symbols",serif;font-size:calc((min(100vw,560px) - 52px) / 8 * .86);user-select:none;-webkit-user-select:none}
+    .glyph>span{grid-area:1/1;line-height:1}
+    .gw .gfill{color:#fffdf5}
+    .gw .gline{color:#17120d}
+    .gb{color:#171a1f;text-shadow:0 0 1px rgba(255,255,255,.55)}
+    @media(min-width:520px){.app{padding-top:22px}.piece{font-size:48px}}
+  </style>
+</head>
+<body>
+<script>window.onerror=function(m,u,l){var e=document.getElementById('statusText');if(e)e.textContent='خطا: '+m+' | خط '+l;};</script>
+<div class="app">
+  <header class="topbar">
+    <div class="brand"><div class="brand-mark">♞</div><div><div class="brand-name">CHESS ARENA</div><div class="brand-sub">PLAY • THINK • WIN</div></div></div>
+    <div class="top-actions"><button class="icon-btn" id="soundBtn" aria-label="صدا">♫</button><button class="icon-btn" id="helpBtn" aria-label="راهنما">?</button></div>
+  </header>
+
+  <div class="eyebrow">THE ROYAL GAME</div>
+  <h1>نبردِ هوش‌ها</h1>
+  <div class="subtitle">هر حرکت، یک تصمیم؛ هر تصمیم، یک قدم تا پیروزی</div>
+
+  <div class="match-card">
+    <div class="player"><div class="avatar">♟</div><div><div class="player-name" id="topName">حریف</div><div class="player-rank" id="topRank">BLACK • PLAYER 2</div></div></div>
+    <div class="turn-pill" id="turnPill">نوبت سفید</div>
+    <div class="player" style="direction:rtl"><div class="avatar">♙</div><div><div class="player-name">شما</div><div class="player-rank" id="botRank">WHITE • PLAYER 1</div></div></div>
+  </div>
+
+  <div class="board-shell">
+    <div class="board" id="board" role="grid" aria-label="صفحه شطرنج"></div>
+    <div class="board-footer"><span>♔ WHITE</span><span id="gameCode">CHESS MATCH</span><span>BLACK ♚</span></div>
+  </div>
+
+  <div class="status"><span class="status-dot" id="statusDot"></span><span id="statusText">بازی آماده است؛ مهره سفید شروع می‌کند.</span></div>
+
+  <div class="section-head"><b>ابزار بازی</b><span>GAME CONTROLS</span></div>
+  <div class="control-row">
+    <button class="control" id="undoBtn"><span class="ic">↶</span>برگشت حرکت</button>
+    <button class="control" id="flipBtn"><span class="ic">⇅</span>چرخش صفحه</button>
+    <button class="control" id="hintBtn"><span class="ic">✧</span>راهنمای حرکت</button>
+    <button class="control" id="newBtn"><span class="ic">＋</span>بازی جدید</button>
+  </div>
+
+  <div class="lower-grid">
+    <div class="mini-panel"><div class="mini-title">حرکت‌های انجام‌شده <span style="float:left" id="moveCount">۰ حرکت</span></div><div class="moves" id="moves"><span class="move">هنوز حرکتی ثبت نشده</span></div></div>
+    <div class="mini-panel"><div class="mini-title">حالت نمایش</div><div class="mode-select"><button class="mode active" id="mode2">دو نفره</button><button class="mode" id="modeSolo">تمرینی</button></div><div style="font-size:9px;color:#748494;margin-top:8px" id="modeCaption">بازی محلی روی یک دستگاه</div></div>
+  </div>
+  <div class="bottom-note">CHESS ARENA • LOCAL GAME</div>
+</div>
+
+<div class="modal-backdrop" id="modal">
+  <div class="modal"><h2 id="modalTitle">بازی تمام شد</h2><p id="modalText"></p><div class="modal-actions"><button class="primary" id="modalNew">بازی دوباره</button><button class="secondary" id="modalClose">بستن</button></div></div>
+</div>
+<div class="modal-backdrop" id="promotionModal" role="dialog" aria-modal="true" aria-labelledby="promotionTitle">
+  <div class="modal promotion-modal">
+    <h2 id="promotionTitle">ارتقای سرباز</h2>
+    <p>می‌خواهی سربازت به کدام مهره تبدیل شود؟</p>
+    <div class="promotion-choices">
+      <button class="promotion-choice" data-promotion="q"><span class="promotion-piece" id="promoteQ">♕</span><span>وزیر</span></button>
+      <button class="promotion-choice" data-promotion="r"><span class="promotion-piece" id="promoteR">♖</span><span>رخ</span></button>
+      <button class="promotion-choice" data-promotion="b"><span class="promotion-piece" id="promoteB">♗</span><span>فیل</span></button>
+      <button class="promotion-choice" data-promotion="n"><span class="promotion-piece" id="promoteN">♘</span><span>اسب</span></button>
+    </div>
+  </div>
+</div>
+
+<script>
+(() => {
+  // اتصال به تلگرام بدون لود اسکریپت بیرونی: اطلاعات ورود از آدرس صفحه خوانده می‌شود
+  const tg = (function () {
+    if (window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.initData) return window.Telegram.WebApp;
+    let initData = "";
+    try { initData = new URLSearchParams(location.hash.replace(/^#/, "")).get("tgWebAppData") || ""; } catch (e) {}
+    try {
+      if (initData) sessionStorage.setItem("__tgInit", initData);
+      else initData = sessionStorage.getItem("__tgInit") || "";
+    } catch (e) {}
+    let start = "";
+    try { start = new URLSearchParams(initData).get("start_param") || ""; } catch (e) {}
+    const post = (ev, data) => {
+      try {
+        const payload = JSON.stringify(data || {});
+        if (window.TelegramWebviewProxy) window.TelegramWebviewProxy.postEvent(ev, payload);
+        else if (window.parent !== window) window.parent.postMessage(JSON.stringify({eventType: ev, eventData: data || {}}), "*");
+      } catch (e) {}
+    };
+    return {
+      initData: initData,
+      initDataUnsafe: {start_param: start},
+      ready() { post("web_app_ready"); },
+      expand() { post("web_app_expand"); },
+      setHeaderColor(c) { post("web_app_set_header_color", {color: c}); },
+      setBackgroundColor(c) { post("web_app_set_background_color", {color: c}); },
+      showConfirm(text, cb) {
+        const m = document.getElementById("modal"), t = document.getElementById("modalTitle"), p = document.getElementById("modalText");
+        const ok = document.getElementById("modalNew"), no = document.getElementById("modalClose");
+        const oldOk = ok.onclick, oldNo = no.onclick, oldLabel = ok.textContent;
+        t.textContent = text; p.textContent = "با تسلیم، بازی را می‌بازید."; ok.textContent = "بله"; m.classList.add("show");
+        const done = v => { m.classList.remove("show"); ok.textContent = oldLabel; ok.onclick = oldOk; no.onclick = oldNo; cb(v); };
+        ok.onclick = () => done(true); no.onclick = () => done(false);
+      },
+      HapticFeedback: {
+        impactOccurred() { post("web_app_trigger_haptic_feedback", {type: "impact", impact_style: "light"}); },
+        notificationOccurred() { post("web_app_trigger_haptic_feedback", {type: "notification", notification_type: "error"}); }
+      }
+    };
+  })();
+  if(tg)tg.ready();
+  if(tg)tg.expand();
+  if(tg&&tg.setHeaderColor)tg.setHeaderColor('#0b1118');
+  if(tg&&tg.setBackgroundColor)tg.setBackgroundColor('#090e14');
+
+  const gid = new URLSearchParams(location.search).get("g") || (tg&&tg.initDataUnsafe&&tg.initDataUnsafe.start_param) || "";
+  const API_BASE = "https://userarsalan.pythonanywhere.com"; // آدرس API شطرنج را پس از آماده‌شدن بک‌اند اینجا قرار بده.
+  if (typeof Chess === "undefined") {
+    document.getElementById("board").innerHTML =
+      '<div style="grid-column:1/-1;display:grid;place-items:center;color:#f2d49b;text-align:center;padding:24px;direction:rtl">بارگذاری موتور شطرنج انجام نشد.<br>اتصال اینترنت را بررسی و صفحه را دوباره باز کن.</div>';
+    throw new Error("chess.js failed to load");
+  }
+  const game = new Chess();
+  const $ = id => document.getElementById(id);
+  let selected = null, legal = [], flipped = false, lastMove = null, soundOn = true, solo = false;
+  const online = !!gid; let st = null, busy = false, shownOver = false, pendingAnim = null;
+  const files = "abcdefgh";
+  const faDigits = n => String(n).replace(/\d/g,d=>"۰۱۲۳۴۵۶۷۸۹"[d]);
+
+  async function api(path, opt) {
+    const r = await fetch(`${API_BASE}/api/game/${gid}${path}`, {
+      headers: {"X-Init-Data": (tg&&tg.initData)||"", "Content-Type": "application/json"},
+      ...opt
+    });
+    if (!r.ok) throw new Error(r.status);
+    return r.json();
+  }
+
+  const squareNodes = new Map();
+  const pieceImages = new Map();
+
+  function buildBoardOnce() {
+    const board = $("board");
+    const fragment = document.createDocumentFragment();
+    const rows = [...Array(8)].map((_,i)=>flipped?i+1:8-i);
+    const cols = [...Array(8)].map((_,i)=>flipped?7-i:i);
+    rows.forEach((rank,ri)=>cols.forEach((file,ci)=>{
+      const square = files[file]+rank;
+      const el = document.createElement("button");
+      el.type = "button";
+      el.className = `square ${((file+rank)%2===0)?"light":"dark"}`;
+      el.setAttribute("role","gridcell");
+      el.setAttribute("aria-label",square);
+      el.dataset.square = square;
+      el.addEventListener("click",()=>onSquare(square));
+
+      const pieceWrap = document.createElement("span");
+      pieceWrap.className = "piece";
+      pieceWrap.hidden = true;
+      const coordRank = document.createElement("span");
+      coordRank.className = "coord rank";
+      coordRank.textContent = rank;
+      coordRank.hidden = ci !== 0;
+      const coordFile = document.createElement("span");
+      coordFile.className = "coord file";
+      coordFile.textContent = files[file];
+      coordFile.hidden = ri !== 7;
+
+      el.append(pieceWrap, coordRank, coordFile);
+      squareNodes.set(square, {el, pieceWrap, coordRank, coordFile, pieceKey:""});
+      fragment.appendChild(el);
+    }));
+    board.appendChild(fragment);
+  }
+
+  // شکل مهره‌ها: همان نمادهای یونیکد (سفید توخالی، سیاه توپر)
+  const GLYPH_W = {k:"♔", q:"♕", r:"♖", b:"♗", n:"♘", p:"♙"};
+  const GLYPH_B = {k:"♚", q:"♛", r:"♜", b:"♝", n:"♞", p:"♟\uFE0E"};
+  function getPieceImage(type, color) {
+    const key = color + type;
+    if (pieceImages.has(key)) return pieceImages.get(key);
+    const el = document.createElement("span");
+    el.className = "glyph " + (color === "w" ? "gw" : "gb");
+    if (color === "w") {
+      // مهره سفید: داخل سفید (نماد توپر) + خط دور تیره (نماد توخالی) تا روی هر خانه‌ای خوانا باشد
+      const fillL = document.createElement("span"); fillL.className = "gfill"; fillL.textContent = GLYPH_B[type];
+      const lineL = document.createElement("span"); lineL.className = "gline"; lineL.textContent = GLYPH_W[type];
+      el.append(fillL, lineL);
+    } else {
+      el.textContent = GLYPH_B[type];
+    }
+    pieceImages.set(key, el);
+    return el;
+  }
+
+  // حرکت نرم مهره از مبدأ تا مقصد؛ زمان‌بندی بر اساس ساعت است، پس با هر نرخ فریمی (۶۰/۹۰/۱۲۰) یکسان و روان اجرا می‌شود
+  function animateMove(from, to) {
+    try {
+      const fn = squareNodes.get(from), tn = squareNodes.get(to), piece = game.get(to);
+      if (!fn || !tn || !piece) return;
+      const shell = $("board").parentElement;
+      const sr = shell.getBoundingClientRect(), fr = fn.el.getBoundingClientRect(), tr = tn.el.getBoundingClientRect();
+      const dx = tr.left - fr.left, dy = tr.top - fr.top;
+      const len = Math.sqrt(dx*dx + dy*dy);
+      if (!len) return;
+      const dur = Math.min(1250, Math.round(450 + 140 * (len / fr.width)));   // مسیر بلندتر = زمان بیشتر
+      const fly = document.createElement("div");
+      fly.className = "fly";
+      fly.style.cssText = `left:${fr.left - sr.left - shell.clientLeft}px;top:${fr.top - sr.top - shell.clientTop}px;width:${fr.width}px;height:${fr.height}px;transform:translate3d(0,0,0)`;
+      fly.appendChild(getPieceImage(piece.type, piece.color).cloneNode(true));
+      shell.appendChild(fly);
+      tn.pieceWrap.style.visibility = "hidden";
+      let done = false;
+      const finish = () => {
+        if (done) return; done = true;
+        tn.pieceWrap.style.visibility = "";
+        fly.remove();
+      };
+      const t0 = performance.now();
+      const step = () => {
+        if (done) return;
+        const p = Math.min(1, (performance.now() - t0) / dur);
+        const e = p < .5 ? 4*p*p*p : 1 - Math.pow(-2*p + 2, 3) / 2;      // شروع و پایان نرم
+        fly.style.transform = `translate3d(${dx*e}px,${dy*e}px,0)`;
+        if (p < 1) requestAnimationFrame(step); else finish();
+      };
+      requestAnimationFrame(step);
+      setTimeout(finish, dur + 500);    // اطمینان از اینکه مهره مقصد هرگز مخفی نماند
+    } catch (e) {}
+  }
+
+  function render() {
+    if (!squareNodes.size) buildBoardOnce();
+    for (const [square, node] of squareNodes) {
+      const piece = game.get(square);
+      const pieceKey = piece ? piece.color + piece.type : "";
+      node.el.classList.toggle("selected", selected === square);
+      node.el.classList.toggle("hint", !!selected && legal.includes(square) && !piece);
+      node.el.classList.toggle("capture", !!selected && legal.includes(square) && !!piece);
+      node.el.classList.toggle("last", !!lastMove && (lastMove.from === square || lastMove.to === square));
+
+      // Keep each square and its image node alive; only swap the image when its piece changes.
+      if (node.pieceKey !== pieceKey) {
+        node.pieceWrap.innerHTML="";
+        node.pieceWrap.hidden = !piece;
+        if (piece) node.pieceWrap.appendChild(getPieceImage(piece.type, piece.color).cloneNode(true));
+        node.pieceKey = pieceKey;
+      }
+    }
+    if (pendingAnim) { const a = pendingAnim; pendingAnim = null; animateMove(a.from, a.to); }
+    updateInfo();
+  }
+  let pendingPromotion = null;
+
+  function isPromotionMove(from, to) {
+    const moving = game.get(from);
+    return !!moving && moving.type === "p" &&
+      ((moving.color === "w" && to.endsWith("8")) ||
+       (moving.color === "b" && to.endsWith("1")));
+  }
+
+  function onSquare(square) {
+    if (game.game_over() || pendingPromotion) return;
+    if (online && (!st || st.result || busy || !st.you || !st.white || !st.black || st.you !== game.turn())) return;
+    const piece = game.get(square);
+    if (selected && legal.includes(square)) {
+      if (isPromotionMove(selected, square)) {
+        pendingPromotion = {from:selected, to:square, color:game.turn()};
+        showPromotionChoices(pendingPromotion.color);
+        return;
+      }
+      commitMove(selected, square);
+      return;
+    }
+    if (piece && piece.color === game.turn()) {
+      selected = square;
+      legal = game.moves({square, verbose:true}).map(m=>m.to);
+    } else {
+      selected = null;
+      legal = [];
+    }
+    render();
+  }
+
+  function showPromotionChoices(color) {
+    const symbols = color === "w"
+      ? {q:"♕",r:"♖",b:"♗",n:"♘"}
+      : {q:"♛",r:"♜",b:"♝",n:"♞"};
+    for (const [type, symbol] of Object.entries(symbols)) {
+      const target = $(`promote${type.toUpperCase()}`);
+      if (target) target.textContent = symbol;
+    }
+    $("promotionModal").classList.add("show");
+  }
+
+  function choosePromotion(type) {
+    if (!pendingPromotion) return;
+    const move = pendingPromotion;
+    pendingPromotion = null;
+    $("promotionModal").classList.remove("show");
+    commitMove(move.from, move.to, type);
+  }
+
+  function commitMove(from, to, promotion) {
+    if (online) return commitOnline(from, to, promotion);
+    try {
+      const move = game.move({from, to, ...(promotion ? {promotion} : {})});
+      if (!move) return;
+      lastMove = {from:move.from, to:move.to};
+      pendingAnim = {from:move.from, to:move.to};
+      selected = null;
+      legal = [];
+      playTone();
+      render();
+      if (solo && !game.game_over() && game.turn() === "b") {
+        setTimeout(makePracticeMove, 220);
+      }
+    } catch (e) {
+      selected = null;
+      legal = [];
+      render();
+    }
+  }
+
+  document.querySelectorAll("[data-promotion]").forEach(button => {
+    button.addEventListener("click", () => choosePromotion(button.dataset.promotion));
+  });
+  function makePracticeMove(){
+    if(game.game_over())return;
+    const moves=game.moves({verbose:true});
+    if(!moves.length)return;
+    // حرکت تمرینی ساده و قابل پیش‌بینی؛ حریف هوشمند به API سمت سرور نیاز دارد.
+    const captures=moves.filter(m=>m.captured);
+    const move=(captures.length?captures[Math.floor(Math.random()*captures.length)]:moves[Math.floor(Math.random()*moves.length)]);
+    game.move({from:move.from,to:move.to,...(move.flags.includes("p")?{promotion:"q"}:{})});
+    lastMove={from:move.from,to:move.to};pendingAnim={from:move.from,to:move.to};playTone();render();
+  }
+
+  function updateInfo(){
+    const turn=game.turn()==="w"?"سفید":"سیاه";
+    $("turnPill").textContent=`نوبت ${turn}`;
+    $("statusDot").style.background=game.in_check()?"var(--red)":"var(--green)";
+    let msg=game.in_check()?"کیش! شاه در معرض حمله است.":`نوبت ${turn} است؛ حرکت بعدی را انتخاب کن.`;
+    if(game.in_checkmate())msg=`کیش‌ومات! ${game.turn()==="w"?"سیاه":"سفید"} برنده شد.`;
+    else if(game.in_draw())msg="بازی مساوی شد.";
+    else if(game.in_stalemate())msg="پات؛ بازی مساوی است.";
+    if(online)msg=onlineMsg();
+    $("statusText").textContent=msg;
+    const history=game.history();
+    $("moveCount").textContent=faDigits(history.length)+" حرکت";
+    $("moves").innerHTML=history.length?history.map((m,i)=>`<span class="move">${i%2===0?Math.floor(i/2)+1+". ":""}${m}</span>`).join(""):'<span class="move">هنوز حرکتی ثبت نشده</span>';
+    if(online){$("moveCount").textContent="";$("moves").innerHTML=lastMove?`<span class="move">${lastMove.from} → ${lastMove.to}</span>`:'<span class="move">هنوز حرکتی ثبت نشده</span>';}
+    if(game.game_over()&&!online)showModal("پایان بازی",msg);
+  }
+
+  function showModal(title,text){$("modalTitle").textContent=title;$("modalText").textContent=text;$("modal").classList.add("show");}
+  let audioContext = null;
+  function playTone(){
+    if(!soundOn)return;
+    try{
+      const C=window.AudioContext||window.webkitAudioContext;
+      if(!C)return;
+      if(!audioContext)audioContext=new C();
+      if(audioContext.state === "suspended") audioContext.resume();
+      const o=audioContext.createOscillator(),g=audioContext.createGain();
+      o.connect(g);g.connect(audioContext.destination);
+      o.frequency.value=520;
+      g.gain.setValueAtTime(.035,audioContext.currentTime);
+      g.gain.exponentialRampToValueAtTime(.001,audioContext.currentTime+.06);
+      o.start();o.stop(audioContext.currentTime+.06);
+    }catch(e){}
+  }
+  function newGame(){game.reset();selected=null;legal=[];lastMove=null;render();$("modal").classList.remove("show");}
+  $("undoBtn").onclick=()=>{if(online)return;game.undo();if(solo)game.undo();selected=null;legal=[];lastMove=null;render();};
+  $("flipBtn").onclick=()=>{flipped=!flipped;rebuild();render();};
+  $("hintBtn").onclick=()=>{if(online&&(!st||st.you!==game.turn()||st.result))return;const moves=game.moves({verbose:true});if(!moves.length)return;const m=moves[Math.floor(Math.random()*moves.length)];selected=m.from;legal=[m.to];render();};
+  $("newBtn").onclick=()=>showModal("شروع بازی جدید؟","حرکت‌های فعلی پاک می‌شوند و بازی از ابتدا آغاز خواهد شد.");
+  $("modalNew").onclick=newGame;$("modalClose").onclick=()=>$("modal").classList.remove("show");
+  $("helpBtn").onclick=()=>showModal("راهنمای بازی","روی مهره موردنظر بزن و سپس خانه مقصد را انتخاب کن. خانه‌های مجاز با علامت سبز مشخص می‌شوند. وقتی سرباز به انتهای صفحه برسد، می‌توانی آن را به وزیر، رخ، فیل یا اسب تبدیل کنی.");
+  $("soundBtn").onclick=()=>{soundOn=!soundOn;$("soundBtn").textContent=soundOn?"♫":"♪";};
+  $("mode2").onclick=()=>{solo=false;$("mode2").classList.add("active");$("modeSolo").classList.remove("active");$("modeCaption").textContent="بازی محلی روی یک دستگاه";$("topName").textContent="بازیکن ۲";newGame();};
+  $("modeSolo").onclick=()=>{solo=true;$("modeSolo").classList.add("active");$("mode2").classList.remove("active");$("modeCaption").textContent="حریف تمرینی آزمایشی";$("topName").textContent="حریف تمرینی";newGame();};
+  $("gameCode").textContent=gid?`MATCH • ${gid.slice(0,8)}`:"CHESS MATCH";
+  function rebuild(){ $("board").innerHTML=""; squareNodes.clear(); }
+
+  function onlineMsg(){
+    if(!st)return "در حال اتصال…";
+    if(st.result)return st.result==="1/2-1/2"?"بازی مساوی شد.":(st.result==="1-0"?"سفید":"سیاه")+" برنده شد.";
+    if(!st.you)return "شما تماشاچی هستید.";
+    if(!st.white||!st.black)return "لینک بازی را برای دوستتان بفرستید تا وارد شود.";
+    if(game.in_check())return game.turn()===st.you?"کیش! شاه شما در خطر است.":"حریف در کیش است.";
+    return game.turn()===st.you?"نوبت شماست؛ حرکت بعدی را انتخاب کن.":"منتظر حرکت حریف…";
+  }
+
+  function applyState(s){
+    const prev=game.fen(), had=!!st;
+    st=s; game.load(s.fen);
+    lastMove=s.last?{from:s.last[0],to:s.last[1]}:null;
+    const wantFlip=s.you==="b";
+    if(wantFlip!==flipped){flipped=wantFlip;rebuild();}
+    if(prev!==s.fen){
+      selected=null;legal=[];
+      if(!busy){playTone();if(had&&s.last)pendingAnim={from:s.last[0],to:s.last[1]};}
+    }
+    $("topName").textContent=(wantFlip?s.white:s.black)||"منتظر حریف…";
+    $("topRank").textContent=wantFlip?"WHITE • PLAYER 1":"BLACK • PLAYER 2";
+    $("botRank").textContent=wantFlip?"BLACK • PLAYER 2":"WHITE • PLAYER 1";
+    render();
+    if(s.result&&!shownOver){shownOver=true;showModal("پایان بازی",onlineMsg());}
+  }
+
+  async function commitOnline(from,to,promotion){
+    const backupFen=game.fen(), backupLast=lastMove;
+    let m=null;
+    try{ m=game.move({from,to,...(promotion?{promotion}:{})}); }catch(e){}
+    if(!m){selected=null;legal=[];render();return;}
+    lastMove={from,to};pendingAnim={from,to};selected=null;legal=[];
+    playTone(); render();                       // حرکت فوراً و نرم روی صفحه دیده می‌شود
+    busy=true;
+    try{
+      applyState(await api("/move",{method:"POST",body:JSON.stringify({from,to,promotion})}));
+      try{tg.HapticFeedback.impactOccurred("light")}catch(_){}
+    }catch(e){
+      game.load(backupFen); lastMove=backupLast; render();     // اگر سرور رد کرد برمی‌گردد
+      try{tg.HapticFeedback.notificationOccurred("error")}catch(_){}
+    }
+    busy=false;
+  }
+
+  if(online){
+    document.querySelector(".lower-grid .mini-panel:nth-child(2)").style.display="none";
+    document.querySelector(".lower-grid").style.gridTemplateColumns="1fr";
+    $("undoBtn").style.opacity=".35";
+    $("newBtn").innerHTML='<span class="ic">⚑</span>تسلیم';
+    $("newBtn").onclick=()=>{
+      if(!st||!st.you||st.result)return;
+      const go=async()=>{try{applyState(await api("/resign",{method:"POST"}))}catch(e){}};
+      if(tg&&tg.showConfirm)tg.showConfirm("تسلیم می‌شوید؟",ok=>{if(ok)go()}); else go();
+    };
+    let reqId=0;
+    const poll=async()=>{
+      if(busy)return;
+      const id=++reqId;
+      try{
+        const s=await api("");
+        if(id===reqId&&!busy)applyState(s);
+      }catch(e){if(!st)$("statusText").textContent="خطا در اتصال به سرور"}
+    };
+    const loop=async()=>{
+      await poll();
+      const both=st&&st.white&&st.black;
+      const myTurn=both&&st.you&&st.you===game.turn()&&!st.result;
+      setTimeout(loop,document.hidden?6000:(st&&st.result?6000:(myTurn?4000:1000)));
+    };
+    loop();
+  }
+  render();
+
+  // برای اتصال بازی آنلاین: apiRequest('/chess/move', {from, to, fen}) و
+  // apiRequest('/chess/state', {}) را پس از تعریف قرارداد API سمت سرور فراخوانی کن.
+  window.chessArena = { game, gid, api };
+})();
+</script>
+</body>
+</html>
